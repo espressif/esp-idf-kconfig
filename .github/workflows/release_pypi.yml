@@ -3,36 +3,132 @@ name: PyPI release
 on:
   release:
     types: [released]
+  # Manual (re)publishing of an existing tag, e.g. when the release-triggered run failed.
+  # A re-run of a release-triggered run uses the workflow file from the tagged commit;
+  # workflow_dispatch uses the workflow file from the selected branch.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to publish (e.g. v3.15.0)'
+        required: true
 
+permissions:
+  contents: read
+
+# Runners and Pythons are pinned on purpose; "latest" changes under our hands (ubuntu-latest -> 26.04 dropped Python 3.8).
+# The package is built with a current Python, then the built artifacts are installed and tested
+# with the oldest supported Python (3.8) and the build Python before anything is uploaded.
 jobs:
-  build_and_upload:
-    runs-on: ubuntu-latest
-
+  build:
+    runs-on: ubuntu-26.04
+    outputs:
+      publish: ${{ steps.check.outputs.publish }}
     steps:
-    - uses: actions/checkout@master
-
-    - name: Set up Python 3.8
-      uses: actions/setup-python@master
+    - uses: actions/checkout@v7
       with:
-        python-version: '3.8'
+        ref: ${{ inputs.tag || github.ref }}
+
+    - name: Set up Python 3.15
+      uses: actions/setup-python@v7
+      with:
+        python-version: '3.15'
 
     - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip build setuptools twine
+      run: python -m pip install --upgrade pip build twine
 
-    - name: Build and upload esp-idf-kconfig
+    - name: Check if the version is already published
+      id: check
+      run: |
+        CURRENT_VERSION=$(python -c "from esp_idf_kconfig import __version__; print(__version__)")
+        # Check the exact version, not just the latest one (v2 and v3 are released in parallel).
+        if curl -sf https://pypi.org/pypi/esp-idf-kconfig/json | jq -e --arg v "$CURRENT_VERSION" '.releases | has($v)' > /dev/null; then
+          echo "Version ${CURRENT_VERSION} already published, skipping..."
+          echo "publish=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "Packaging new esp-idf-kconfig version: ${CURRENT_VERSION}"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Build
+      if: steps.check.outputs.publish == 'true'
+      run: |
+        python -m build
+        twine check dist/*
+
+    - uses: actions/upload-artifact@v7
+      if: steps.check.outputs.publish == 'true'
+      with:
+        name: dist
+        path: dist/
+        if-no-files-found: error
+
+  test_install:
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-26.04
+    container: python:${{ matrix.python }}-slim
+    strategy:
+      matrix:
+        python: ['3.8', '3.15']  # oldest supported, build Python
+        artifact: ['*.whl', '*.tar.gz']
+    env:
+      PIP_ROOT_USER_ACTION: ignore
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+    steps:
+    - uses: actions/download-artifact@v8
+      with:
+        name: dist
+        path: dist
+
+    - name: Install ${{ matrix.artifact }} with Python ${{ matrix.python }}
+      run: pip install dist/${{ matrix.artifact }}
+
+    - name: Compile all installed files
+      # pip install only warns about files it cannot byte-compile; this fails on e.g. syntax newer than the Python
+      run: |
+        python - <<'EOF'
+        import importlib.metadata
+        import py_compile
+        import sys
+
+        errors = 0
+        files = [f for f in importlib.metadata.files("esp-idf-kconfig") if f.suffix == ".py"]
+        for f in files:
+            try:
+                py_compile.compile(str(f.locate()), doraise=True)
+            except py_compile.PyCompileError as e:
+                print(e.msg)
+                errors += 1
+        print(f"Compiled {len(files)} files with Python {sys.version.split()[0]}, {errors} errors")
+        sys.exit(errors > 0)
+        EOF
+
+    - name: Run the tools
+      run: |
+        for tool in kconfgen kconfcheck kconfserver menuconfig; do
+          python -m "$tool" --help > /dev/null
+          echo "$tool --help OK"
+        done
+
+  upload:
+    needs: [build, test_install]
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-26.04
+    steps:
+    - uses: actions/download-artifact@v8
+      with:
+        name: dist
+        path: dist
+
+    - name: Set up Python 3.15
+      uses: actions/setup-python@v7
+      with:
+        python-version: '3.15'
+
+    - name: Upload to PyPI
       env:
         TWINE_USERNAME: __token__
         TWINE_PASSWORD: ${{ secrets.PYPI_PROJECT_TOKEN }}
       run: |
-        pip install .
-        PUBLISHED_VERSION=$(curl https://pypi.org/pypi/esp-idf-kconfig/json 2>/dev/null | jq -r '.info.version')
-        CURRENT_VERSION=$(python -c "from esp_idf_kconfig import __version__; print(__version__)")
-        if [ "$PUBLISHED_VERSION" == "$CURRENT_VERSION" ]; then
-          echo "Version ${PUBLISHED_VERSION} already published, skipping..."
-          exit 0
-        else
-          echo "Packaging and publishing new esp-idf-kconfig version: ${CURRENT_VERSION}"
-          python -m build
-          twine check dist/* && twine upload dist/*
-        fi
+        python -m pip install --upgrade twine
+        twine upload dist/*
