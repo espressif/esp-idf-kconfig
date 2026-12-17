@@ -25,6 +25,8 @@ RENAME_MISSING_PREFIX = os.path.join(TEST_DIR, "rename.missing_prefix")
 SDKCONFIG_LEGACY_SPEED = os.path.join(TEST_DIR, "sdkconfig.legacy_speed")
 RENAME_DUPLICATE_OLD_A = os.path.join(TEST_DIR, "rename.duplicate_old_a")
 SDKCONFIG_DUPLICATE_OLD_A = os.path.join(TEST_DIR, "sdkconfig.duplicate_old_a")
+KCONFIG_MULTIDEF = os.path.join(TEST_DIR, "Kconfig.multidef")
+RENAME_MULTIDEF = os.path.join(TEST_DIR, "rename.multidef")
 
 
 @pytest.fixture
@@ -566,3 +568,37 @@ class TestDeprecatedBlockTypeInheritance:
         old_enable = config.syms.get("OLD_FEATURE_ENABLE")
         assert old_enable is not None
         assert old_enable.orig_type == BOOL
+
+
+class TestMultidefDeprecated:
+    @pytest.fixture(autouse=True)
+    def _reset_kconfig_report_singleton(self):
+        """
+        KconfigReport is a singleton; reset it between tests.
+        """
+        KconfigReport._instance = None
+        yield
+        KconfigReport._instance = None
+
+    def test_alias_written_once_per_symbol(self):
+        """A symbol defined in multiple locations produces a single set of alias lines."""
+        config = Kconfig(KCONFIG_MULTIDEF)
+        config.load_rename_files([RENAME_MULTIDEF])
+        contents = config.deprecated_options.deprecated_config_contents(config)
+        assert contents.count("CONFIG_OLD_MULTI_A=y") == 1
+        assert contents.count("CONFIG_OLD_MULTI_B=3") == 1
+
+    def test_write_config_alias_written_once(self):
+        """write_config(write_deprecated=True) emits no duplicated alias lines."""
+        config = Kconfig(KCONFIG_MULTIDEF)
+        config.load_rename_files([RENAME_MULTIDEF])
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".config", delete=False) as f:
+            tmp = f.name
+        try:
+            config.write_config(tmp, write_deprecated=True)
+            with open(tmp) as f:
+                contents = f.read()
+            assert contents.count("CONFIG_OLD_MULTI_A=y") == 1
+            assert contents.count("CONFIG_OLD_MULTI_B=3") == 1
+        finally:
+            os.unlink(tmp)

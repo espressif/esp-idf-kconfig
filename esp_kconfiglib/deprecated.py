@@ -207,18 +207,15 @@ class DeprecatedOptions:
 
         Iterates all defined symbols that have deprecated aliases and produces
         config lines using deprecated names, wrapped in DEP_OP_BEGIN/END markers.
+        Each symbol is visited once, so symbols defined in multiple locations
+        still produce a single set of alias lines.
         """
-        from .core import Symbol
-
         tmp_list = []
 
-        for n in config.node_iter():
-            item = n.item
-            if isinstance(item, Symbol) and item.env_var is None:
-                if item.name in self.rev_r_dic:
-                    if item.config_string:
-                        for dep_name in self.rev_r_dic[item.name]:
-                            tmp_list.append(self._deprecated_config_string(item, dep_name))
+        for sym in config.unique_defined_syms:
+            if sym.env_var is None and sym.name in self.rev_r_dic and sym.config_string:
+                for dep_name in self.rev_r_dic[sym.name]:
+                    tmp_list.append(self._deprecated_config_string(sym, dep_name))
 
         if tmp_list:
             return "\n{}\n{}{}\n".format(DEP_OP_BEGIN, "".join(tmp_list), DEP_OP_END)

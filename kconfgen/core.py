@@ -141,6 +141,10 @@ def write_cmake(config: kconfiglib.Kconfig, filename: str, write_deprecated: boo
         )
 
         configs_list = list()
+        # Symbols defined in multiple locations share a single Symbol object;
+        # visit each of them once so set() lines and CONFIGS_LIST entries
+        # are not duplicated.
+        seen_syms = set()
 
         def write_node(node: kconfiglib.MenuNode) -> None:
             sym = node.item
@@ -167,7 +171,9 @@ def write_cmake(config: kconfiglib.Kconfig, filename: str, write_deprecated: boo
                         configs_list.append(prefix + opt)
 
         for n in config.node_iter():
-            write_node(n)
+            if n.item not in seen_syms:
+                seen_syms.add(n.item)
+                write_node(n)
         f.write("set(CONFIGS_LIST {})".format(";".join(configs_list)))
 
         if len(tmp_dep_list) > 0:

@@ -1,0 +1,14 @@
+mainmenu "Test multi-defined symbols with deprecated aliases"
+
+config MULTI_A
+    bool "a"
+    default y
+
+config MULTI_B
+    int "b"
+    default 3
+
+if n
+config MULTI_A
+    bool "a"
+endif
