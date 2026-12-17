@@ -1,0 +1,24 @@
+#
+# Automatically generated file. DO NOT EDIT.
+# Espressif IoT Development Framework (ESP-IDF)  Project Configuration
+#
+# default:
+CONFIG_COMPLETELY_OUT=y
+
+#
+# OUTER
+#
+# default:
+CONFIG_A=y
+
+#
+# INNER
+#
+# default:
+CONFIG_X=y
+# end of INNER
+
+#
+# note
+#
+# end of OUTER
