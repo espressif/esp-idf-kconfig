@@ -5569,9 +5569,11 @@ class Symbol:
             and value in (2, 0)  # valid bool
             or (
                 type(value) is str  # values other than bool should be string
+                and "\n" not in value
+                and "\r" not in value
                 and (
                     (self.orig_type == INT and _is_base_n(value, 10))  # valid int
-                    or self.orig_type == STRING  # valid string
+                    or self.orig_type == STRING  # valid single-line string
                     or (self.orig_type == HEX and _is_base_n(value, 16) and int(value, 16) >= 0)  # valid hex
                     or (self.orig_type == FLOAT and is_float(value))  # valid float
                 )
@@ -5607,7 +5609,8 @@ class Symbol:
           output.
 
           Values that are invalid for the type (such as "foo" for a
-          BOOL or "0x123" for an INT) are ignored and won't be stored in
+          BOOL, "0x123" for an INT, or a string containing line breaks
+          for a STRING) are ignored and won't be stored in
           Symbol._user_value. Kconfiglib will print a warning by default for
           invalid assignments, and set_value() will return False.
 
@@ -5635,7 +5638,7 @@ class Symbol:
             # Display bool values as n, y in the warning
             log.note(
                 "the value {} is invalid for {}, which has type {} -- assignment ignored".format(
-                    BOOL_TO_STR[value] if value in BOOL_TO_STR else f"'{value}'",
+                    BOOL_TO_STR[value] if value in BOOL_TO_STR else escape(repr(value)),
                     escape(self.name_and_loc),
                     TYPE_TO_STR[self.orig_type],
                 )
