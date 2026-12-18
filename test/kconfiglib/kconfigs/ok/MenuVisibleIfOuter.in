@@ -1,0 +1,20 @@
+mainmenu "Menu with outer visible if"
+
+    config COMPLETELY_OUT
+        bool
+        default y
+
+    menu "OUTER"
+        visible if n
+
+        config A
+            bool
+            default y
+
+        menu "INNER"
+            config X
+                bool
+                default y
+        endmenu
+        comment "note"
+    endmenu

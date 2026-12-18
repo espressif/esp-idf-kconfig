@@ -160,6 +160,23 @@ class TestCmake(KconfgenBaseTestCase):
     def test_float_value(self, runner):
         runner(self.args, FLOAT_SNIPPET, 'set(CONFIG_FLOAT_VAL "1.25")')
 
+    def test_multidef_symbol_written_once(self, runner):
+        in_text = """
+        mainmenu "Test"
+
+            config MULTI_A
+                bool "a"
+                default y
+
+            if n
+            config MULTI_A
+                bool "a"
+            endif
+        """
+        text = runner(self.args, in_text, 'set(CONFIG_MULTI_A "y")')
+        assert text.count('set(CONFIG_MULTI_A "y")') == 1
+        assert text.count("CONFIG_MULTI_A") == 2  # set() line + CONFIGS_LIST entry
+
 
 @pytest.mark.parametrize("set_parser_version", KCONFIG_PARSER_VERSIONS, indirect=True)
 class TestJson(KconfgenBaseTestCase):

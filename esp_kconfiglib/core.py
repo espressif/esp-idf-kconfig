@@ -1956,13 +1956,11 @@ class Kconfig(object):
                 while node.parent:
                     node = node.parent
 
-                    # Add a comment when leaving visible menus
-                    if (
-                        node.item == MENU
-                        and expr_value(node.dep)
-                        and expr_value(node.visibility)
-                        and node is not self.top_node
-                    ):
+                    # Add a comment when leaving menus with an active
+                    # dependency. Menu headers are printed even for menus
+                    # hidden by 'visible if', so that the hierarchy in the
+                    # output matches the menu tree.
+                    if node.item == MENU and expr_value(node.dep) and node is not self.top_node:
                         add(f"# end of {node.prompt[0]}\n")
                         after_end_comment = True
 
@@ -1995,7 +1993,7 @@ class Kconfig(object):
                     add("\n")
                 add(conf_string)
 
-            elif expr_value(node.dep) and ((item == MENU and expr_value(node.visibility)) or item == COMMENT):
+            elif expr_value(node.dep) and (item == MENU or item == COMMENT):
                 add(f"\n#\n# {node.prompt[0]}\n#\n")
                 after_end_comment = False
 
@@ -2135,12 +2133,7 @@ class Kconfig(object):
                 while node.parent:
                     node = node.parent
 
-                    if (
-                        node.item == MENU
-                        and expr_value(node.dep)
-                        and expr_value(node.visibility)
-                        and node is not self.top_node
-                    ):
+                    if node.item == MENU and expr_value(node.dep) and node is not self.top_node:
                         if label_stack:
                             prompt, emitted = label_stack.pop()
                             if emitted:
@@ -2179,7 +2172,7 @@ class Kconfig(object):
                     add("\n")
                 add(conf_string)
 
-            elif item == MENU and expr_value(node.dep) and expr_value(node.visibility) and node is not self.top_node:
+            elif item == MENU and expr_value(node.dep) and node is not self.top_node:
                 label_stack.append([node.prompt[0], False])
 
     def node_iter(self, unique_syms=False):
