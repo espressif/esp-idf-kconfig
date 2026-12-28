@@ -9,8 +9,12 @@ import json
 import os
 import sys
 from json import JSONDecodeError
+from typing import Any
 from typing import Dict
 from typing import List
+from typing import Optional
+from typing import Tuple
+from typing import Union
 
 import rich_click as click
 from esp_pylib.excepthook import install_exception_reporting
@@ -324,6 +328,91 @@ def handle_reset(config: kconfiglib.Kconfig, error: List[str], to_reset: List[st
             error.append(f"Failed to reset menu {menu.id} to default values")
 
 
+def _is_base_n(i: str, n: int) -> bool:
+    try:
+        int(i, n)
+        return True
+    except ValueError:
+        return False
+
+
+def get_active_range(sym: kconfiglib.Symbol) -> Tuple[Optional[Union[int, float]], Optional[Union[int, float]]]:
+    """
+    Returns a tuple of (low, high) numeric values if a range
+    limit is active for this symbol, or (None, None) if no range
+    limit exists.
+    """
+    try:
+        for low_expr, high_expr, cond in sym.ranges:
+            if kconfiglib.expr_value(cond):
+                if sym.orig_type == kconfiglib.FLOAT:
+                    low: Union[int, float] = (
+                        float(low_expr.str_value) if kconfiglib.is_float(low_expr.str_value) else 0.0
+                    )
+                    high: Union[int, float] = (
+                        float(high_expr.str_value) if kconfiglib.is_float(high_expr.str_value) else 0.0
+                    )
+                else:
+                    type_to_base = kconfiglib._TYPE_TO_BASE
+                    base = type_to_base[sym.orig_type] if sym.orig_type in type_to_base else 0
+                    low = int(low_expr.str_value, base) if _is_base_n(low_expr.str_value, base) else 0
+                    high = int(high_expr.str_value, base) if _is_base_n(high_expr.str_value, base) else 0
+                return (low, high)
+    except ValueError:
+        pass
+    return (None, None)
+
+
+def _parse_set_value(
+    sym: kconfiglib.Symbol, val: Any
+) -> Tuple[Optional[Union[int, str]], Optional[Union[int, float]], Optional[str]]:
+    """
+    Parse and validate a JSON value for 'sym' against its Kconfig type.
+
+    Returns (kconfig_value, numeric_value, error_message).
+    """
+    if sym.type == kconfiglib.BOOL:
+        if val is True:
+            return 2, None, None
+        if val is False:
+            return 0, None, None
+        return None, None, f"Boolean symbol {sym.name} only accepts true/false values"
+
+    if sym.type == kconfiglib.INT:
+        if type(val) is int:
+            return str(val), val, None
+        if type(val) is str and _is_base_n(val, 10):
+            return val, int(val, 10), None
+        return None, None, f"Integer symbol {sym.name} requires a valid integer value"
+
+    if sym.type == kconfiglib.HEX:
+        try:
+            if type(val) is int:
+                num_val = val
+            elif type(val) is str and "\n" not in val and "\r" not in val:
+                num_val = int(val, 16)  # input can be a decimal JSON value or a string of hex digits
+            else:
+                raise TypeError
+        except (ValueError, TypeError):
+            return (
+                None,
+                None,
+                f"Hex symbol {sym.name} can accept a decimal integer or a string of hex digits, only",
+            )
+        if num_val < 0:
+            return None, None, f"Hex symbol {sym.name} requires a non-negative value"
+        return hex(num_val), num_val, None
+
+    if sym.type == kconfiglib.FLOAT:
+        if type(val) is bool or not kconfiglib.is_float(str(val)):
+            return None, None, f"Float symbol {sym.name} requires a valid float value"
+        # Accept float, int, or string representation of a float
+        sval = str(val)
+        return sval, float(sval), None
+
+    return str(val), None, None
+
+
 def handle_set(config, error, to_set):
     missing = [k for k in to_set if k not in config.syms]
     if missing:
@@ -332,44 +421,54 @@ def handle_set(config, error, to_set):
     to_set = dict((config.syms[k], v) for (k, v) in to_set.items() if k not in missing)
 
     # Work through the list of values to set, noting that
-    # some may not be immediately applicable (maybe they depend
-    # on another value which is being set). Therefore, defer
-    # knowing if any value is unsettable until then end
+    # some may not be immediately applicable (maybe their visibility or
+    # active range depends on another value which is being set). Therefore,
+    # defer knowing if any value is unsettable until the end.
 
     while len(to_set):
         set_pass = [(k, v) for (k, v) in to_set.items() if k.visibility]
         if not set_pass:
             break  # no visible keys left
+        made_progress = False
         for sym, val in set_pass:
-            if sym.type == kconfiglib.BOOL:
-                if val is True:
-                    sym.set_value(2)
-                elif val is False:
-                    sym.set_value(0)
-                else:
-                    error.append(f"Boolean symbol {sym.name} only accepts true/false values")
-            elif sym.type == kconfiglib.HEX:
-                try:
-                    if not isinstance(val, int):
-                        val = int(val, 16)  # input can be a decimal JSON value or a string of hex digits
-                    sym.set_value(hex(val))
-                except ValueError:
-                    error.append(f"Hex symbol {sym.name} can accept a decimal integer or a string of hex digits, only")
-            elif sym.type == kconfiglib.FLOAT:
-                if not kconfiglib.is_float(str(val)):
-                    error.append(f"Float symbol {sym.name} requires a valid float value")
-                else:
-                    # Accept float, int, or string representation of a float
-                    sym.set_value(str(val))
+            kconfig_val, num_val, parse_err = _parse_set_value(sym, val)
+            if parse_err is not None:
+                error.append(parse_err)
+                del to_set[sym]
+                continue
+
+            if num_val is not None:
+                low, high = get_active_range(sym)
+                if low is not None and high is not None and not (low <= num_val <= high):
+                    continue  # defer: another symbol in to_set may change the active range
+
+            if sym.set_value(kconfig_val):
+                log.print(f"Set {sym.name}", file=sys.stderr)
+                made_progress = True
             else:
-                sym.set_value(str(val))
-            log.print(f"Set {sym.name}", file=sys.stderr)
+                error.append(f"Invalid value {val!r} for symbol {sym.name}")
             del to_set[sym]
 
-    if len(to_set):
+        if not made_progress:
+            break
+
+    not_visible = [sym for sym in to_set if not sym.visibility]
+    out_of_range = [(sym, val) for sym, val in to_set.items() if sym.visibility]
+
+    if not_visible:
         error.append(
-            f"The following config symbol(s) were not visible so were not updated: {', '.join(s.name for s in to_set)}"
+            f"The following config symbol(s) were not visible so were not updated: "
+            f"{', '.join(s.name for s in not_visible)}"
         )
+
+    for sym, val in out_of_range:
+        low, high = get_active_range(sym)
+        if sym.type == kconfiglib.HEX and low is not None and high is not None:
+            error.append(
+                f"Value {val!r} for symbol {sym.name} is outside the active range [{hex(int(low))}, {hex(int(high))}]"
+            )
+        else:
+            error.append(f"Value {val!r} for symbol {sym.name} is outside the active range [{low}, {high}]")
 
 
 def diff(before, after):
@@ -384,38 +483,9 @@ def diff(before, after):
 def get_ranges(config):
     ranges_dict = {}
 
-    def is_base_n(i, n):
-        try:
-            int(i, n)
-            return True
-        except ValueError:
-            return False
-
-    def get_active_range(sym):
-        """
-        Returns a tuple of (low, high) numeric values if a range
-        limit is active for this symbol, or (None, None) if no range
-        limit exists.
-        """
-        try:
-            for low_expr, high_expr, cond in sym.ranges:
-                if kconfiglib.expr_value(cond):
-                    if sym.orig_type == kconfiglib.FLOAT:
-                        low = float(low_expr.str_value) if kconfiglib.is_float(low_expr.str_value) else 0.0
-                        high = float(high_expr.str_value) if kconfiglib.is_float(high_expr.str_value) else 0.0
-                    else:
-                        type_to_base = kconfiglib._TYPE_TO_BASE
-                        base = type_to_base[sym.orig_type] if sym.orig_type in type_to_base else 0
-                        low = int(low_expr.str_value, base) if is_base_n(low_expr.str_value, base) else 0
-                        high = int(high_expr.str_value, base) if is_base_n(high_expr.str_value, base) else 0
-                    return (low, high)
-        except ValueError:
-            pass
-        return (None, None)
-
     def handle_node(node):
         sym = node.item
-        if not isinstance(sym, kconfiglib.Symbol):
+        if type(sym) is not kconfiglib.Symbol:
             return
         active_range = get_active_range(sym)
         if active_range[0] is not None:

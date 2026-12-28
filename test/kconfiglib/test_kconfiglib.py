@@ -439,3 +439,55 @@ class TestIndirectSetEdgeCases:
         assert not second.weak_sets
         assert config.syms["INT_TARGET"].str_value == "1"
         config.report.reset()
+
+
+@pytest.mark.parametrize("version", ["1", "2"])
+class TestMultilineStringRejection:
+    """
+    Verify that Symbol.set_value() rejects values containing line breaks
+    and preserves any previous valid user value.
+    """
+
+    KCONFIG = os.path.join(TEST_FILES_PATH, "kconfigs", "Kconfig.set_edge_cases")
+
+    @pytest.mark.parametrize("bad_value", ["line1\nline2", "line1\rline2", "line1\r\nline2", "\n"])
+    def test_multiline_string_rejected_and_previous_value_preserved(self, monkeypatch, version, bad_value):
+        monkeypatch.setenv("KCONFIG_PARSER_VERSION", version)
+        config = Kconfig(self.KCONFIG)
+        sym = config.syms["WEAK_STR_TARGET"]
+
+        assert sym.set_value("valid value") is True
+        assert sym.str_value == "valid value"
+
+        assert sym.set_value(bad_value) is False
+        assert sym._user_value == "valid value"
+        assert sym.str_value == "valid value"
+        config.report.reset()
+
+    def test_escaped_backslash_n_string_still_allowed(self, monkeypatch, version):
+        monkeypatch.setenv("KCONFIG_PARSER_VERSION", version)
+        config = Kconfig(self.KCONFIG)
+        sym = config.syms["WEAK_STR_TARGET"]
+
+        assert sym.set_value(r"line1\nline2") is True
+        assert sym.str_value == r"line1\nline2"
+        config.report.reset()
+
+    @pytest.mark.parametrize(
+        "sym_name, valid_value, bad_value",
+        [
+            ("WEAK_INT_TARGET", "4", "5\n"),
+            ("WEAK_HEX_TARGET", "0x4", "0x5\n"),
+            ("WEAK_FLOAT_TARGET", "0.5", "1.0\r\n"),
+        ],
+    )
+    def test_numeric_values_with_line_breaks_rejected(self, monkeypatch, version, sym_name, valid_value, bad_value):
+        monkeypatch.setenv("KCONFIG_PARSER_VERSION", version)
+        config = Kconfig(self.KCONFIG)
+        sym = config.syms[sym_name]
+
+        assert sym.set_value(valid_value) is True
+        assert sym.set_value(bad_value) is False
+        assert sym._user_value == valid_value
+        assert sym.str_value == valid_value
+        config.report.reset()

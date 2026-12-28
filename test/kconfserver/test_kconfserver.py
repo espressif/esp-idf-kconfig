@@ -190,3 +190,172 @@ def test_warnings(server):
     warnings = initial_resp["warnings"]
     assert "DANGEROUS_OPTION" in warnings, print(warnings)
     assert warnings["DANGEROUS_OPTION"] == "This is a warning for DANGEROUS_OPTION"
+
+
+@pytest.mark.parametrize(
+    "server", KCONFIG_PARSER_VERSIONS, indirect=True, ids=[f"parser-v{v}" for v in KCONFIG_PARSER_VERSIONS]
+)
+@pytest.mark.parametrize("protocol_version", [2, 3], ids=["protocol-v2", "protocol-v3"])
+def test_range_validation_and_deferred_set(server, protocol_version):
+    """
+    Out-of-range values must return an error and keep the previous valid user
+    value, while values whose range is widened by another symbol in the same
+    request must be deferred and applied once the conditional range activates.
+    """
+    p, _, _ = server
+
+    # Set valid user values under the initial (narrower) ranges (TEST_BOOL=false)
+    resp = send_request(
+        p,
+        {
+            "version": protocol_version,
+            "set": {
+                "TEST_CONDITIONAL_RANGES": 5,
+                "TEST_CONDITIONAL_HEX_RANGES": 32,
+                "TEST_FLOAT_ENABLE": True,
+                "TEST_FLOAT": 0.75,
+            },
+        },
+    )
+    assert "error" not in resp
+    assert resp["values"]["TEST_CONDITIONAL_RANGES"] == 5
+    assert resp["values"]["TEST_CONDITIONAL_HEX_RANGES"] == 32
+    assert resp["values"]["TEST_FLOAT"] == 0.75
+
+    # Attempt out-of-range updates: must error and preserve existing user values
+    resp = send_request(
+        p,
+        {
+            "version": protocol_version,
+            "set": {
+                "TEST_CONDITIONAL_RANGES": 50,
+                "TEST_CONDITIONAL_HEX_RANGES": 5,
+                "TEST_FLOAT": 2.0,
+            },
+        },
+    )
+    assert "error" in resp
+    errors = " ".join(resp["error"])
+    assert "TEST_CONDITIONAL_RANGES" in errors
+    assert "TEST_CONDITIONAL_HEX_RANGES" in errors
+    assert "TEST_FLOAT" in errors
+    assert resp["values"] == {}
+
+    # Set out-of-current-range values together with TEST_BOOL=True (which widens all three ranges).
+    # Put the ranged symbols BEFORE TEST_BOOL to verify deferral across passes.
+    resp = send_request(
+        p,
+        {
+            "version": protocol_version,
+            "set": {
+                "TEST_CONDITIONAL_RANGES": 50,
+                "TEST_CONDITIONAL_HEX_RANGES": 5,
+                "TEST_FLOAT": 2.0,
+                "TEST_BOOL": True,
+            },
+        },
+    )
+    assert "error" not in resp
+    assert resp["values"]["TEST_BOOL"] is True
+    assert resp["values"]["TEST_CONDITIONAL_RANGES"] == 50
+    assert resp["values"]["TEST_CONDITIONAL_HEX_RANGES"] == 5
+    assert resp["values"]["TEST_FLOAT"] == 2.0
+
+    # Reverse direction: TEST_FLOAT=-0.5 is outside [0.5, 2.5] while TEST_BOOL=True,
+    # but valid once TEST_BOOL=False switches the active range to [-1.0, 1.0].
+    resp = send_request(
+        p,
+        {
+            "version": protocol_version,
+            "set": {
+                "TEST_FLOAT": -0.5,
+                "TEST_BOOL": False,
+            },
+        },
+    )
+    assert "error" not in resp
+    assert resp["values"]["TEST_BOOL"] is False
+    assert resp["values"]["TEST_FLOAT"] == -0.5
+
+
+@pytest.mark.parametrize(
+    "server", KCONFIG_PARSER_VERSIONS, indirect=True, ids=[f"parser-v{v}" for v in KCONFIG_PARSER_VERSIONS]
+)
+@pytest.mark.parametrize("protocol_version", [2, 3], ids=["protocol-v2", "protocol-v3"])
+def test_multiline_string_rejected(server, protocol_version):
+    """
+    Multiline strings in set requests must be rejected with an error, leaving
+    the previous value intact and keeping saved sdkconfig valid.
+    """
+    p, sdkconfig_path, _ = server
+
+    resp = send_request(
+        p,
+        {"version": protocol_version, "set": {"TEST_BOOL": True, "TEST_CHILD_STR": "valid single line"}},
+    )
+    assert "error" not in resp
+    assert resp["values"]["TEST_CHILD_STR"] == "valid single line"
+
+    for bad_str in ("line1\nline2", "line1\r\nline2", "line1\rline2"):
+        resp = send_request(
+            p,
+            {"version": protocol_version, "set": {"TEST_CHILD_STR": bad_str}},
+        )
+        assert "error" in resp
+        assert "TEST_CHILD_STR" in " ".join(resp["error"])
+        assert resp["values"] == {}
+
+    save_resp = send_request(p, {"version": protocol_version, "save": sdkconfig_path})
+    assert "error" not in save_resp
+
+    load_resp = send_request(p, {"version": protocol_version, "load": sdkconfig_path})
+    assert "error" not in load_resp
+    assert load_resp["values"] == {}
+
+
+@pytest.mark.parametrize(
+    "server", KCONFIG_PARSER_VERSIONS, indirect=True, ids=[f"parser-v{v}" for v in KCONFIG_PARSER_VERSIONS]
+)
+@pytest.mark.parametrize("protocol_version", [2, 3], ids=["protocol-v2", "protocol-v3"])
+def test_invalid_numeric_types_rejected(server, protocol_version):
+    """
+    Floats (including integer-valued floats like 5.0) and booleans must be
+    rejected for int/hex symbols (without crashing kconfserver), booleans must
+    be rejected for float symbols, and existing values must remain intact.
+    """
+    p, _, _ = server
+
+    resp = send_request(
+        p,
+        {
+            "version": protocol_version,
+            "set": {
+                "TEST_CONDITIONAL_RANGES": 5,
+                "TEST_CONDITIONAL_HEX_RANGES": 32,
+                "TEST_FLOAT_ENABLE": True,
+                "TEST_FLOAT": 0.75,
+            },
+        },
+    )
+    assert "error" not in resp
+
+    invalid_cases = [
+        ("TEST_CONDITIONAL_RANGES", 5.0),
+        ("TEST_CONDITIONAL_RANGES", 500.0),
+        ("TEST_CONDITIONAL_RANGES", True),
+        ("TEST_CONDITIONAL_RANGES", False),
+        ("TEST_CONDITIONAL_RANGES", "0x5"),
+        ("TEST_CONDITIONAL_HEX_RANGES", 32.0),
+        ("TEST_CONDITIONAL_HEX_RANGES", 500.0),
+        ("TEST_CONDITIONAL_HEX_RANGES", True),
+        ("TEST_CONDITIONAL_HEX_RANGES", False),
+        ("TEST_CONDITIONAL_HEX_RANGES", -1),
+        ("TEST_FLOAT", True),
+        ("TEST_FLOAT", False),
+    ]
+
+    for sym_name, bad_val in invalid_cases:
+        resp = send_request(p, {"version": protocol_version, "set": {sym_name: bad_val}})
+        assert "error" in resp, f"Expected error for {sym_name}={bad_val!r}"
+        assert sym_name in " ".join(resp["error"])
+        assert resp["values"] == {}
